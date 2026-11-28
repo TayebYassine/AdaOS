@@ -13,59 +13,57 @@
 #define TEXT_ROWS (SCREEN_ROWS - 2)  // text rows, title and status excluded
 #define TEXT_COLS SCREEN_COLS
 
-#define MAX_LINES 200  // lines the buffer can hold
-#define LINE_MAX 255   // characters one line can hold
+#define LINES_INITIAL 64
+#define LINE_MAX 255  // characters one line can hold
 #define LINE_SIZE (LINE_MAX + 1)
 
-#define COLOR_TEXT 0x0F     // everything else: operators and plain text
-#define COLOR_BAR 0x70      // status and title bars: black on white
-#define COLOR_KEYWORD 0x09  // light blue: structural AdaScript words
-#define COLOR_COMMAND 0x05  // magenta: command names
-#define COLOR_NUMBER 0x06   // orange: numbers outside strings
-#define COLOR_STRING 0x02   // green: the text between double quotes
-#define COLOR_TYPE 0x04     // red: data type names
-#define COLOR_COMMENT 0x07  // light gray: from a "#" to the end of the line
+#define COLOR_TEXT 0x0F      // everything else: operators and plain text
+#define COLOR_BAR 0x70       // status and title bars: black on white
+#define COLOR_KEYWORD 0x09   // light blue: structural AdaScript words
+#define COLOR_COMMAND 0x05   // magenta: command names
+#define COLOR_NUMBER 0x06    // orange: numbers outside strings
+#define COLOR_STRING 0x02    // green: the text between double quotes
+#define COLOR_TYPE 0x04      // red: data type names
+#define COLOR_COMMENT 0x07   // light gray: from a "#" to the end of the line
 #define COLOR_FUNCTION 0x0E  // yellow: built-in functions
 
 /* Words AdaScript runs its own syntax with; none of them is a shell command. */
 static const char* const highlight_keywords[] = {
-    "and",       "break",      "cancel",    "continue",  "cursorconf",
-    "do",        "done",       "elif",      "else",      "endfor",
-    "endif",     "endon",
-    "endwhile",  "endl",       "exit",      "false",     "fi",
-    "for",       "from",       "if",        "in",        "not",
-    "null",      "on",         "or",        "return",    "step",
-    "then",      "to",
-    "true",      "typeof",     "while",     "range",
-    "color",     "black",      "blue",      "green",     "cyan",
-    "red",       "magenta",    "brown",     "lightgray", "darkgray",
-    "lightblue", "lightgreen", "lightcyan", "lightred",  "lightmagenta",
-    "yellow",    "white"};
+    "and",       "break",     "cancel",       "continue",  "cursorconf",
+    "do",        "done",      "elif",         "else",      "endfor",
+    "endif",     "endon",     "endwhile",     "endl",      "exit",
+    "false",     "fi",        "for",          "from",      "if",
+    "in",        "not",       "null",         "on",        "or",
+    "return",    "step",      "then",         "to",        "true",
+    "typeof",    "while",     "range",        "color",     "black",
+    "blue",      "green",     "cyan",         "red",       "magenta",
+    "brown",     "lightgray", "darkgray",     "lightblue", "lightgreen",
+    "lightcyan", "lightred",  "lightmagenta", "yellow",    "white"};
 
 /* The functions the expression parser calls by name. */
 static const char* const highlight_functions[] = {
-    "lengthof", "sizeof",    "find",       "startswith", "endswith",
-    "includes", "toupper",   "tolower",    "tostring",   "toint",
-    "tobool",   "isnumeric", "isalpha",    "isalphanumeric",
-    "replace"};
+    "lengthof", "sizeof",    "find",    "startswith",     "endswith",
+    "includes", "toupper",   "tolower", "tostring",       "toint",
+    "tobool",   "isnumeric", "isalpha", "isalphanumeric", "replace"};
 
 /* Shell built-ins and the AdaScript statement keywords. */
 static const char* const highlight_commands[] = {
-    "cal",       "cat",     "cd",      "clear",    "clearscreen", "cp",
-    "define",    "delete",  "disk",    "find",     "help",        "input",
-    "ls",        "mem",     "mkdir",   "mode",     "mv",          "print",
-    "pwd",       "reboot",  "rm",      "run",      "setdate",     "settime",
-    "shutdown",  "sleep",   "snake",   "tasks",    "tetris",      "time",
-    "tree",      "uptime",  "ver",     "write",    "writecell",   "erasecell",
+    "cal",       "cat",      "cd",    "clear", "clearscreen", "cp",
+    "define",    "delete",   "disk",  "find",  "help",        "input",
+    "ls",        "mem",      "mkdir", "mode",  "mv",          "print",
+    "pwd",       "reboot",   "rm",    "run",   "setdate",     "settime",
+    "shutdown",  "sleep",    "snake", "tasks", "tetris",      "time",
+    "tree",      "uptime",   "ver",   "write", "writecell",   "erasecell",
     "keepalive", "setcursor"};
 
 /* The names the AdaScript parser accepts after a "define" or a ":". */
 static const char* const highlight_types[] = {
-    "bool",   "float", "int",   "int8",  "int16", "int32",
+    "bool",   "float", "int",   "int8",   "int16",  "int32",
     "string", "uint",  "uint8", "uint16", "uint32",
 };
 
-static char* lines = 0;  // MAX_LINES * LINE_SIZE bytes from the heap
+static char* lines = 0;  // line_capacity * LINE_SIZE bytes from the heap
+static uint32_t line_capacity = 0;  // lines the buffer can hold
 
 static int highlighting = 0;       // only .as files are coloured
 static uint8_t colors[LINE_SIZE];  // colour of each character of a line
@@ -73,9 +71,10 @@ static uint8_t colors[LINE_SIZE];  // colour of each character of a line
 static char path[FS_PATH_MAX];
 static char title[FS_NAME_MAX];
 
-// Set when the file on disk did not fit MAX_LINES/LINE_MAX and part of it was
-// dropped on the way in. Writing the buffer back would then lose the rest of
-// the file, so saving is refused while this is set.
+// Set when part of the file on disk was dropped on the way in, because a line
+// ran past LINE_MAX or the heap could not give the buffer another line.
+// Writing the buffer back would then lose the rest of the file, so saving is
+// refused while this is set.
 static int truncated = 0;
 
 static uint32_t line_count = 1;
@@ -99,6 +98,53 @@ static char note[24] = "";  // short message for the status bar
 static uint16_t saved_cells[SCREEN_CELLS];
 static int saved_row = 0;
 static int saved_col = 0;
+
+/* Make room for "needed" lines, doubling the buffer each time it fills.
+ * Returns 0 when the heap cannot give the room; whatever was loaded stays.
+ * Every line pointer is invalidated, so take them again afterwards. */
+static int grow_lines(uint32_t needed) {
+    uint32_t capacity;
+    char* grown;
+
+    if (needed <= line_capacity) {
+        return 1;
+    }
+
+    capacity = (line_capacity != 0) ? line_capacity : LINES_INITIAL;
+
+    while (capacity < needed) {
+        // The next doubling would wrap a 32-bit count; nothing that large is
+        // addressable anyway.
+        if (capacity > 0x3FFFFFFFu) {
+            return 0;
+        }
+
+        capacity *= 2;
+    }
+
+    // kmalloc() takes a byte count, so a capacity whose product would wrap is
+    // no capacity at all.
+    if (capacity > 0x7FFF0000u / LINE_SIZE) {
+        return 0;
+    }
+
+    grown = (char*)kmalloc((size_t)capacity * LINE_SIZE);
+
+    if (grown == 0) {
+        return 0;
+    }
+
+    if (lines != 0) {
+        memcpy(grown, lines, (size_t)line_count * LINE_SIZE);
+    }
+
+    kfree(lines);
+
+    lines = grown;
+    line_capacity = capacity;
+
+    return 1;
+}
 
 /* The buffer of one line. */
 static char* line_at(uint32_t index) { return lines + index * LINE_SIZE; }
@@ -407,9 +453,17 @@ static void draw_text(void) {
     }
 }
 
-/* Does any line run past the right edge of the view? */
+/* Does any line of the view run past the right edge? Only the visible rows
+ * are asked, so the marker costs the same whether the file is ten lines or ten
+ * thousand. */
 static int hidden_on_right(void) {
-    for (uint32_t i = 0; i < line_count; i++) {
+    uint32_t end = first_line + TEXT_ROWS;
+
+    if (end > line_count) {
+        end = line_count;
+    }
+
+    for (uint32_t i = first_line; i < end; i++) {
         if (line_length(i) > first_col + TEXT_COLS) {
             return 1;
         }
@@ -508,7 +562,7 @@ static void load_file(const struct fs_node* node) {
         }
 
         if (c == '\n') {
-            if (line_count == MAX_LINES) {
+            if (!grow_lines(line_count + 1)) {
                 truncated = 1;
                 break;
             }
@@ -536,8 +590,8 @@ static int save_file(void) {
     char* buffer;
     uint32_t pos = 0;
 
-    // The buffer only holds MAX_LINES lines of LINE_MAX characters; writing it
-    // over a file that was cut short on load would throw the rest away.
+    // The buffer holds what was loaded and nothing of what was cut short;
+    // writing it over such a file would throw the rest away.
     if (truncated) {
         memcpy(note, "too large: not saved", 21);
         return 0;
@@ -609,7 +663,9 @@ static void split_line(void) {
     char* next;
     uint32_t tail;
 
-    if (line_count >= MAX_LINES) {
+    // The break needs one more line than the buffer holds; without the room
+    // the key does nothing instead of running past the last line.
+    if (!grow_lines(line_count + 1)) {
         return;
     }
 
@@ -733,8 +789,7 @@ void editor_open(const char* file) {
         return;
     }
 
-    lines = (char*)kmalloc(MAX_LINES * LINE_SIZE);
-    if (lines == 0) {
+    if (!grow_lines(LINES_INITIAL)) {
         print("Error: out of memory.\n");
         return;
     }
@@ -777,7 +832,7 @@ void editor_open(const char* file) {
 
             // Everything below the break moved down one row.
             if (cursor_line != at) {
-                mark_dirty(at, MAX_LINES);
+                mark_dirty(at, line_count - 1);
             }
         } else if (key == '\b') {
             uint32_t at = cursor_line;
@@ -787,7 +842,7 @@ void editor_open(const char* file) {
 
             if (line_count != lines_before) {
                 // Two lines became one: the rest shifted up a row.
-                mark_dirty(at > 0 ? at - 1 : 0, MAX_LINES);
+                mark_dirty(at > 0 ? at - 1 : 0, line_count - 1);
             } else {
                 mark_dirty(cursor_line, cursor_line);
             }
@@ -811,4 +866,6 @@ void editor_open(const char* file) {
 
     kfree(lines);
     lines = 0;
+    line_capacity = 0;
+    line_count = 0;
 }
