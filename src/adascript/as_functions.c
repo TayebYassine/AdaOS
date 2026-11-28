@@ -13,11 +13,15 @@ static const struct as_builtin {
     const char* name;
     int arity;
 } as_builtin_table[] = {
-    {"lengthof", 1},      {"sizeof", 1},          {"find", 2},
-    {"startswith", 2},    {"endswith", 2},        {"includes", 2},
-    {"toupper", 1},       {"tolower", 1},         {"tostring", 1},
-    {"toint", 1},         {"tobool", 1},          {"isnumeric", 1},
-    {"isalpha", 1},       {"isalphanumeric", 1},  {"replace", 3},
+    {"lengthof", 1},     {"sizeof", 1},          {"find", 2},
+    {"startswith", 2},   {"endswith", 2},        {"includes", 2},
+    {"toupper", 1},      {"tolower", 1},         {"tostring", 1},
+    {"toint", 1},        {"tobool", 1},          {"isnumeric", 1},
+    {"isalpha", 1},      {"isalphanumeric", 1},  {"replace", 3},
+    {"abs", 1},          {"min", 2},             {"max", 2},
+    {"sqrt", 1},         {"pow", 2},             {"floor", 1},
+    {"ceil", 1},         {"round", 1},           {"substr", 3},
+    {"trim", 1},         {"chr", 1},             {"ord", 1},
 };
 
 #define AS_BUILTIN_COUNT \
@@ -559,6 +563,287 @@ static struct as_value as_call_replace(struct as_env* env,
     return as_text_value(out);
 }
 
+/* A number argument as a float, with the error set when it is not one. */
+static int as_float_arg(struct as_env* env, const struct as_value* arg,
+                        const char* name, float* out) {
+    if (arg->is_null || as_kind_of(arg->type) != AS_KIND_NUMBER) {
+        as_errorf(env, "%s needs a number.", name);
+        return 0;
+    }
+
+    *out = as_value_to_float(arg);
+    return 1;
+}
+
+static struct as_value as_call_abs(struct as_env* env,
+                                   struct as_value* args) {
+    float number;
+    struct as_value val;
+    uint32_t magnitude;
+    int32_t whole;
+
+    if (!as_float_arg(env, &args[0], "abs", &number)) {
+        return as_failed_value();
+    }
+
+    if (args[0].type == AS_TYPE_FLOAT) {
+        as_value_init(&val, AS_TYPE_FLOAT, AS_TYPE_VOID);
+        val.u.f = number < 0.0f ? -number : number;
+        return val;
+    }
+
+    // Negating INT32_MIN overflows, but its magnitude still fits unsigned.
+    whole = as_value_to_i32(&args[0]);
+    magnitude = whole < 0 ? 0u - (uint32_t)whole : (uint32_t)whole;
+    return as_int_value((int32_t)magnitude);
+}
+
+static struct as_value as_call_minmax(struct as_env* env,
+                                      struct as_value* args, int want_max) {
+    const char* name = want_max ? "max" : "min";
+    float a;
+    float b;
+    struct as_value val;
+    int first;
+
+    if (!as_float_arg(env, &args[0], name, &a) ||
+        !as_float_arg(env, &args[1], name, &b)) {
+        return as_failed_value();
+    }
+
+    first = want_max ? (a >= b) : (a <= b);
+
+    as_value_init(&val, AS_TYPE_VOID, AS_TYPE_VOID);
+    as_value_copy(&val, &args[first ? 0 : 1]);
+    return val;
+}
+
+static struct as_value as_call_sqrt(struct as_env* env,
+                                    struct as_value* args) {
+    float x;
+    float guess;
+    struct as_value val;
+
+    if (!as_float_arg(env, &args[0], "sqrt", &x)) {
+        return as_failed_value();
+    }
+    if (x < 0.0f) {
+        as_errorf(env, "sqrt needs a number that is not negative.");
+        return as_failed_value();
+    }
+
+    as_value_init(&val, AS_TYPE_FLOAT, AS_TYPE_VOID);
+    if (x == 0.0f) {
+        val.u.f = 0.0f;
+        return val;
+    }
+
+    // Newton's method, a step or two more than a float needs.
+    guess = x > 1.0f ? x : 1.0f;
+    for (int i = 0; i < 20; i++) {
+        guess = 0.5f * (guess + x / guess);
+    }
+    val.u.f = guess;
+    return val;
+}
+
+static struct as_value as_call_pow(struct as_env* env,
+                                   struct as_value* args) {
+    float base;
+    float exponent;
+    float result = 1.0f;
+    int32_t power;
+    int steps;
+    struct as_value val;
+
+    if (!as_float_arg(env, &args[0], "pow", &base) ||
+        !as_float_arg(env, &args[1], "pow", &exponent)) {
+        return as_failed_value();
+    }
+
+    if (exponent > 32.0f || exponent < -32.0f) {
+        as_errorf(env, "pow takes an exponent from -32 to 32.");
+        return as_failed_value();
+    }
+    power = (int32_t)exponent;
+    if (exponent != (float)power) {
+        as_errorf(env, "pow needs a whole exponent; use sqrt for roots.");
+        return as_failed_value();
+    }
+    if (base == 0.0f && power < 0) {
+        as_errorf(env, "zero cannot be raised to a negative power.");
+        return as_failed_value();
+    }
+
+    steps = power < 0 ? -power : power;
+    for (int i = 0; i < steps; i++) {
+        result *= base;
+    }
+    if (power < 0 && result != 0.0f) {
+        result = 1.0f / result;
+    }
+
+    as_value_init(&val, AS_TYPE_FLOAT, AS_TYPE_VOID);
+    val.u.f = result;
+    return val;
+}
+
+/* floor, ceil and round, each giving a whole number back. */
+static struct as_value as_call_rounding(struct as_env* env,
+                                        struct as_value* args, int mode) {
+    const char* name = mode == 0 ? "floor" : (mode == 1 ? "ceil" : "round");
+    float x;
+    int32_t whole;
+
+    if (!as_float_arg(env, &args[0], name, &x)) {
+        return as_failed_value();
+    }
+    // Keep clear of the edge: 2^31 is not exactly representable as a float.
+    if (x != x || x > 2147483000.0f || x < -2147483000.0f) {
+        as_errorf(env, "%s is too large for an integer.", name);
+        return as_failed_value();
+    }
+
+    if (mode == 2) {
+        x = x < 0.0f ? x - 0.5f : x + 0.5f;
+        return as_int_value((int32_t)x);
+    }
+
+    whole = (int32_t)x;  // truncates towards zero
+    if (mode == 0 && (float)whole > x) {
+        whole--;
+    } else if (mode == 1 && (float)whole < x) {
+        whole++;
+    }
+
+    return as_int_value(whole);
+}
+
+static struct as_value as_call_substr(struct as_env* env,
+                                      struct as_value* args) {
+    const char* text = as_text_arg(env, &args[0], "substr");
+    int32_t start;
+    int32_t length;
+    int total;
+    char* out;
+
+    if (text == 0) {
+        return as_failed_value();
+    }
+    if (args[1].is_null || as_kind_of(args[1].type) != AS_KIND_NUMBER ||
+        args[2].is_null || as_kind_of(args[2].type) != AS_KIND_NUMBER) {
+        as_errorf(env, "substr needs a start and a length.");
+        return as_failed_value();
+    }
+
+    start = as_value_to_i32(&args[1]);
+    length = as_value_to_i32(&args[2]);
+    total = (int)strlen(text);
+
+    if (length < 0) {
+        as_errorf(env, "substr needs a length of zero or more.");
+        return as_failed_value();
+    }
+
+    // A range that runs off either end is shortened instead of refused.
+    if (start < 0) {
+        start = 0;
+    }
+    if (start > total) {
+        start = total;
+    }
+    if (length > total - start) {
+        length = total - start;
+    }
+
+    out = (char*)kmalloc((size_t)length + 1);
+    if (out == 0) {
+        as_errorf(env, "not enough memory for substr.");
+        return as_failed_value();
+    }
+    if (length > 0) {
+        memcpy(out, text + start, (size_t)length);
+    }
+    out[length] = '\0';
+
+    return as_text_value(out);
+}
+
+static struct as_value as_call_trim(struct as_env* env,
+                                    struct as_value* args) {
+    const char* text = as_text_arg(env, &args[0], "trim");
+    int start = 0;
+    int end;
+    char* out;
+
+    if (text == 0) {
+        return as_failed_value();
+    }
+
+    end = (int)strlen(text);
+    while (start < end && (text[start] == ' ' || text[start] == '\t')) {
+        start++;
+    }
+    while (end > start && (text[end - 1] == ' ' || text[end - 1] == '\t' ||
+                           text[end - 1] == '\r' || text[end - 1] == '\n')) {
+        end--;
+    }
+
+    out = (char*)kmalloc((size_t)(end - start) + 1);
+    if (out == 0) {
+        as_errorf(env, "not enough memory for trim.");
+        return as_failed_value();
+    }
+    if (end > start) {
+        memcpy(out, text + start, (size_t)(end - start));
+    }
+    out[end - start] = '\0';
+
+    return as_text_value(out);
+}
+
+static struct as_value as_call_chr(struct as_env* env,
+                                   struct as_value* args) {
+    int32_t code;
+    char* out;
+
+    if (args[0].is_null || as_kind_of(args[0].type) != AS_KIND_NUMBER) {
+        as_errorf(env, "chr needs a character code.");
+        return as_failed_value();
+    }
+
+    code = as_value_to_i32(&args[0]);
+    if (code < 1 || code > 255) {
+        as_errorf(env, "chr takes a code from 1 to 255.");
+        return as_failed_value();
+    }
+
+    out = (char*)kmalloc(2);
+    if (out == 0) {
+        as_errorf(env, "not enough memory for chr.");
+        return as_failed_value();
+    }
+    out[0] = (char)code;
+    out[1] = '\0';
+
+    return as_text_value(out);
+}
+
+static struct as_value as_call_ord(struct as_env* env,
+                                   struct as_value* args) {
+    const char* text = as_text_arg(env, &args[0], "ord");
+
+    if (text == 0) {
+        return as_failed_value();
+    }
+    if (text[0] == '\0') {
+        as_errorf(env, "ord needs at least one character.");
+        return as_failed_value();
+    }
+
+    return as_int_value((int32_t)(unsigned char)text[0]);
+}
+
 int as_function_arity(const char* name) {
     for (size_t i = 0; i < AS_BUILTIN_COUNT; i++) {
         if (strcmp(as_builtin_table[i].name, name) == 0) {
@@ -617,6 +902,42 @@ struct as_value as_function_call(struct as_env* env, const char* name,
     }
     if (strcmp(name, "replace") == 0) {
         return as_call_replace(env, args);
+    }
+    if (strcmp(name, "abs") == 0) {
+        return as_call_abs(env, args);
+    }
+    if (strcmp(name, "min") == 0) {
+        return as_call_minmax(env, args, 0);
+    }
+    if (strcmp(name, "max") == 0) {
+        return as_call_minmax(env, args, 1);
+    }
+    if (strcmp(name, "sqrt") == 0) {
+        return as_call_sqrt(env, args);
+    }
+    if (strcmp(name, "pow") == 0) {
+        return as_call_pow(env, args);
+    }
+    if (strcmp(name, "floor") == 0) {
+        return as_call_rounding(env, args, 0);
+    }
+    if (strcmp(name, "ceil") == 0) {
+        return as_call_rounding(env, args, 1);
+    }
+    if (strcmp(name, "round") == 0) {
+        return as_call_rounding(env, args, 2);
+    }
+    if (strcmp(name, "substr") == 0) {
+        return as_call_substr(env, args);
+    }
+    if (strcmp(name, "trim") == 0) {
+        return as_call_trim(env, args);
+    }
+    if (strcmp(name, "chr") == 0) {
+        return as_call_chr(env, args);
+    }
+    if (strcmp(name, "ord") == 0) {
+        return as_call_ord(env, args);
     }
 
     as_errorf(env, "unknown function '%s'.", name);

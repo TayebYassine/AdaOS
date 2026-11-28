@@ -14,7 +14,7 @@ This operating system has most of the important features, such as file managemen
 
 ## Features
 
-- **AdaScript**: Run script (.as) files with variables, numeric and array for loops, while loops, conditionals, arrays, and built-in OS commands.
+- **AdaScript**: Run script (.as) files with variables, functions, numeric and array for loops, while and repeat loops, conditionals, arrays, and built-in OS commands.
 - **DOS-style shell**: An 80x25 text shell that parses command lines, runs the built-in commands and documents them through `help`.
 - **File system on disk**: A hierarchical tree of files and directories stored on the first IDE disk through the ATA driver, with `ls`, `cd`, `cat`, `mkdir`, `cp`, `mv`, `rm` and `find`. Without a disk the tree lives in RAM for the session.
 - **Full-screen text editor**: `write <file>` opens an editor with a status line and cursor movement.
@@ -95,7 +95,9 @@ Ctrl+E stops a running script at once, in either mode, even one that never reach
 | Characters in a string | 255 |
 | Items in one array | 256 |
 | Nesting of one expression | 6 levels |
-| Nesting of blocks (`if`, `for`, `while`, `on`) | 8 levels |
+| Nesting of blocks and function calls | 8 levels |
+| Functions in one script | 4 |
+| Parameters in one function | 3 |
 | Nested `run` calls | 8 |
 
 ### Variables and types
@@ -128,6 +130,7 @@ define scores: int16[] = { 10, 20, 30 }
 - `name = expression` stores into an existing variable, and creates one with the value's type when the name does not exist yet.
 - `delete name` removes a variable and frees it.
 - Array items are read and written with `arr[index]`, counting from 0: `scores[0]`, `scores[1] = 99`. An index outside the array stops the script.
+- `push name value` adds an item to the end of an array, converted to the array's item type, and `pop name` removes the last item. Both are statements, so they work on the variable itself; a function only ever sees a copy of an array.
 - Assignment converts the value to the variable's type; a number too large for the type wraps to fit its width.
 - `print` shows an array as `[ 10, 20, 30 ]`, a bool as `true` or `false`, null as `null`, and a string without its quotes.
 
@@ -153,6 +156,7 @@ From the tightest binding to the loosest:
 - A value counts as false when it is null, zero, an empty string, or an empty array.
 - When either side of `+`, `-`, `*` or `/` is a float, the whole operation is done in floats and gives a float, so `7 / 2.0` is `3.5` while `7 / 2` is `3`. The remainder `%` needs whole numbers.
 - Dividing or taking the remainder by zero stops the script with an error.
+- A statement of its own can update a variable in place: `x += 1` is short for `x = x + 1`, and `-=`, `*=`, `/=` and `%=` work the same way. `x++` and `x--` add or take one. These are statements, not expressions, so they cannot be written inside a `print`, and the left side must be a variable or an array item, as in `scores[i] += 5`.
 
 ### Printing and input
 
@@ -225,7 +229,17 @@ endwhile
 
 A `while` loop closes with `endwhile` or `done`, so `done` closes any block.
 
-Inside a loop, `break` leaves it and `continue` starts the next pass. Anywhere in a script, `exit` or `return` ends the script immediately.
+A loop that tests after its body, so the body runs at least once:
+
+```adascript
+repeat
+  count = count - 1
+until count == 0
+```
+
+`repeat` is closed by `until <condition>`; there is no condition at the top, so it must be `until`, not `done`.
+
+Inside a loop, `break` leaves it and `continue` starts the next pass. `exit`, or `return` outside a function, ends the script immediately.
 
 ### Built-in functions
 
@@ -248,6 +262,18 @@ Functions are called by name, without parentheses: the name first, then its argu
 | `isalpha text` | 1 | `true` when the text is not empty and holds no digit |
 | `isalphanumeric text` | 1 | `true` when the text holds at least one digit and at least one other character |
 | `replace text from to` | 3 | A new string with every `from` replaced by `to` |
+| `abs number` | 1 | The number without its sign |
+| `min a b` | 2 | The smaller of the two |
+| `max a b` | 2 | The larger of the two |
+| `sqrt number` | 1 | The square root; a negative number stops the script |
+| `pow base exponent` | 2 | `base` raised to a whole exponent from -32 to 32 |
+| `floor number` | 1 | The whole number below it |
+| `ceil number` | 1 | The whole number above it |
+| `round number` | 1 | The nearest whole number, halves away from zero |
+| `substr text start length` | 3 | `length` characters from `start`, counting from 0, clamped to the text |
+| `trim text` | 1 | A new string without the spaces and tabs around it |
+| `chr code` | 1 | A one-character string for a code from 1 to 255 |
+| `ord text` | 1 | The character code of the first character |
 
 - `lengthof` refuses an array and `sizeof` refuses a string, each pointing at the other.
 - `find` on a string searches for text and counts characters, and an empty needle is found at position 0. On an array it compares items, and the needle must be the same kind as the items: numbers of any width may be searched for with a number, text with text, a bool with a bool. Searching a `string[]` for `4` stops the script, and so does searching an `int16[]` for `"4"`.
@@ -271,6 +297,46 @@ print isnumeric "1234"            # true
 if startswith word "Ada" and includes word "OS" do
   print "it is AdaOS" endl
 endif
+```
+
+### Functions
+
+A script can define its own functions. The `function` line names the function and its typed parameters, the body follows, and `endfunc` closes it:
+
+```adascript
+function add a: int32 b: int32 do
+  return a + b
+endfunc
+
+print add 2 3                    # 5
+print add 10 20                  # 30
+
+function greet who: string do
+  return "Hello, " + who
+endfunc
+
+print greet "Ada"                # Hello, Ada
+```
+
+- A function is called the way a built-in is: the name, then its arguments, without parentheses.
+- Each argument is one value, so `add 2 3 + 1` is `add(2, 3) + 1`. Parentheses group an expression that should be a single argument: `add 2 (3 + 1)` adds 2 and 4, and that is how a function calls itself, as in `fact (n - 1)`.
+- Define a function before the lines that call it, because the parser learns the name when the definition runs. A name that is not defined yet is reported as a missing variable.
+- The parameters are new variables inside the call, so they shadow variables of the same name outside it. A `define` inside the body belongs to the call and is gone when it returns. Arguments are copies, so changing a parameter, an array parameter included, never changes the caller's value.
+- Assigning to a name that only exists outside the function changes that outside variable.
+- `return value` hands a value back. `return` with nothing, or a body that ends without returning, gives null.
+- `break` and `continue` inside a function belong to loops written inside it.
+- A function may call itself. Calls, like blocks, nest at most 8 deep; past that the script stops with an error.
+- A function only runs when no variable has its name, the same rule the built-in functions follow.
+
+```adascript
+function fact n: int32 do
+  if n <= 1 do
+    return 1
+  endif
+  return n * fact (n - 1)
+endfunc
+
+print fact 5                     # 120
 ```
 
 ### Screen mode

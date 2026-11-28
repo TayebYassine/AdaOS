@@ -142,6 +142,17 @@ int adascript_run_string(const char* script) {
 
     struct as_env env;
     env.vars = 0;
+    env.frame_count = 0;
+    env.func_depth = 0;
+    env.return_flag = 0;
+    as_value_init(&env.return_value, AS_TYPE_INT32, AS_TYPE_VOID);
+    env.return_value.is_null = 1;
+    for (int i = 0; i < AS_MAX_FUNCS; i++) {
+        env.funcs[i].defined = 0;
+    }
+    for (int i = 0; i < AS_MAX_CALL_DEPTH; i++) {
+        env.frames[i] = 0;
+    }
     env.error = 0;
     env.exit_flag = 0;
     env.break_flag = 0;
@@ -220,6 +231,7 @@ int adascript_run_string(const char* script) {
     }
 
     as_env_cleanup(&env);
+    as_value_free(&env.return_value);
     kfree(script_copy);
     kfree(lines);
     as_run_depth--;

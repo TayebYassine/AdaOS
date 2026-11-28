@@ -1,12 +1,4 @@
 # AdaScript Calculator
-#
-# Type the numbers and operators, or move the cursor over a button with the
-# arrow keys and press Enter. C or Backspace removes the last digit, A clears
-# everything, and Ctrl+E leaves the calculator.
-#
-# The digits are kept exactly as they were typed, so neither the display nor
-# the backspace key loses a digit to rounding: only a calculation itself goes
-# through floating point.
 
 mode screen
 

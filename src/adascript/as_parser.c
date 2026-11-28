@@ -4,6 +4,7 @@
 #include "as_env.h"
 #include "as_error.h"
 #include "as_functions.h"
+#include "as_interp.h"
 #include "as_lexer.h"
 #include "as_value.h"
 #include "command.h"
@@ -428,6 +429,45 @@ static struct as_value as_parse_function(struct as_env* env,
     return result;
 }
 
+/* A function the script defined: the name, then exactly the parameters it
+ * declares, each read the way a built-in argument is. */
+static struct as_value as_parse_user_function(struct as_env* env,
+                                              struct as_lexer* lex,
+                                              struct as_func_def* fn) {
+    struct as_value args[AS_MAX_PARAMS];
+    struct as_value result;
+    int got = 0;
+    int failed = 0;
+
+    for (; got < fn->param_count; got++) {
+        if (!as_nest(env, lex)) {
+            failed = 1;
+            break;
+        }
+        args[got] = as_parse_unary(env, lex);
+        lex->depth--;
+        if (env->error) {
+            failed = 1;
+            break;
+        }
+    }
+
+    if (failed) {
+        for (int i = 0; i < got; i++) {
+            as_value_free(&args[i]);
+        }
+        return as_error_value();
+    }
+
+    result = as_call_user_function(env, fn, args);
+
+    for (int i = 0; i < fn->param_count; i++) {
+        as_value_free(&args[i]);
+    }
+
+    return result;
+}
+
 static struct as_value as_parse_primary(struct as_env* env,
                                         struct as_lexer* lex) {
     struct as_value val;
@@ -560,6 +600,11 @@ static struct as_value as_parse_primary(struct as_env* env,
 
         struct as_var* var = as_env_lookup(env, name);
         if (var == 0) {
+            struct as_func_def* fn = as_env_function(env, name);
+
+            if (fn != 0) {
+                return as_parse_user_function(env, lex, fn);
+            }
             if (as_function_arity(name) > 0) {
                 return as_parse_function(env, lex, name);
             }

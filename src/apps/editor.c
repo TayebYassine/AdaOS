@@ -38,13 +38,18 @@ static const char* const highlight_keywords[] = {
     "typeof",    "while",     "range",        "color",     "black",
     "blue",      "green",     "cyan",         "red",       "magenta",
     "brown",     "lightgray", "darkgray",     "lightblue", "lightgreen",
-    "lightcyan", "lightred",  "lightmagenta", "yellow",    "white"};
+    "lightcyan", "lightred",  "lightmagenta", "yellow",    "white",
+    "function",  "endfunc",   "repeat",       "until",     "push",
+    "pop"};
 
 /* The functions the expression parser calls by name. */
 static const char* const highlight_functions[] = {
     "lengthof", "sizeof",    "find",    "startswith",     "endswith",
     "includes", "toupper",   "tolower", "tostring",       "toint",
-    "tobool",   "isnumeric", "isalpha", "isalphanumeric", "replace"};
+    "tobool",   "isnumeric", "isalpha", "isalphanumeric", "replace",
+    "abs",      "min",       "max",     "sqrt",           "pow",
+    "floor",    "ceil",      "round",   "substr",         "trim",
+    "chr",      "ord"};
 
 /* Shell built-ins and the AdaScript statement keywords. */
 static const char* const highlight_commands[] = {

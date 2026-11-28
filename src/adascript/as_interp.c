@@ -28,7 +28,9 @@ static int as_word_is(const char* p, const char* kw) {
 
 static int as_is_block_start(const char* t) {
     return strncmp(t, "for ", 4) == 0 || strncmp(t, "while ", 6) == 0 ||
-           strncmp(t, "if ", 3) == 0 || strncmp(t, "on ", 3) == 0;
+           strncmp(t, "if ", 3) == 0 || strncmp(t, "on ", 3) == 0 ||
+           strncmp(t, "function ", 9) == 0 || strcmp(t, "repeat") == 0 ||
+           strcmp(t, "repeat;") == 0 || strcmp(t, "repeat:") == 0;
 }
 
 /* Does this line close a block? "done" closes any, the rest name theirs. */
@@ -39,7 +41,9 @@ static int as_is_block_end(const char* t) {
            strcmp(t, "endif") == 0 || strcmp(t, "endif;") == 0 ||
            strcmp(t, "endon") == 0 || strcmp(t, "endon;") == 0 ||
            strcmp(t, "enddo") == 0 || strcmp(t, "enddo;") == 0 ||
-           strcmp(t, "fi") == 0 || strcmp(t, "fi;") == 0;
+           strcmp(t, "fi") == 0 || strcmp(t, "fi;") == 0 ||
+           strcmp(t, "endfunc") == 0 || strcmp(t, "endfunc;") == 0 ||
+           strncmp(t, "until ", 6) == 0;
 }
 
 static int as_stmt_is(const char* stmt, const char* kw) {
@@ -142,6 +146,114 @@ static int as_find_matching_done(struct as_line* lines, int total, int start) {
         }
     }
     return -1;
+}
+
+/* Read a "function name p: type ... do" line, record the function, and
+ * return the line after the "endfunc" that closes it. */
+static int as_exec_function_def(struct as_env* env, struct as_line* lines,
+                                int total, int line) {
+    const char* p = lines[line].text + 8;  // skip "function"
+    char name[AS_NAME_MAX];
+    int n_len = 0;
+    struct as_func_def* fn;
+    int done_line;
+    int params = 0;
+
+    while (*p == ' ') p++;
+    while (*p != '\0' && *p != ' ' && *p != ':') {
+        if (n_len < AS_NAME_MAX - 1) {
+            name[n_len++] = *p;
+        }
+        p++;
+    }
+    name[n_len] = '\0';
+
+    if (name[0] == '\0') {
+        as_errorf(env, "'function' needs a name.");
+        return line + 1;
+    }
+
+    done_line = as_find_matching_done(lines, total, line);
+    if (done_line < 0) {
+        as_errorf(env, "'function' without matching 'endfunc' (or 'done').");
+        return -1;
+    }
+
+    fn = as_env_add_function(env, name);
+    if (fn == 0) {
+        as_errorf(env,
+                  "function '%s' is already defined, or the script defines "
+                  "more than %d functions.",
+                  name, AS_MAX_FUNCS);
+        return -1;
+    }
+
+    // Parameters are written "name: type", separated by spaces or commas,
+    // and end at the "do".
+    while (1) {
+        char pname[AS_NAME_MAX];
+        char type_str[32];
+        int p_len = 0;
+        int t_len = 0;
+        enum as_type type;
+        enum as_type elem;
+
+        while (*p == ' ' || *p == '\t' || *p == ',') p++;
+        if (*p == '\0' || as_word_is(p, "do")) {
+            break;
+        }
+
+        while (*p != '\0' && *p != ' ' && *p != ':' && *p != ',') {
+            if (p_len < AS_NAME_MAX - 1) {
+                pname[p_len++] = *p;
+            }
+            p++;
+        }
+        pname[p_len] = '\0';
+
+        while (*p == ' ') p++;
+        if (*p != ':') {
+            fn->defined = 0;
+            as_errorf(env, "parameter '%s' needs a type, as in 'x: int32'.",
+                      pname);
+            return -1;
+        }
+        p++;
+        while (*p == ' ') p++;
+
+        while (*p != '\0' && *p != ' ' && *p != ',') {
+            if (t_len < (int)sizeof(type_str) - 1) {
+                type_str[t_len++] = *p;
+            }
+            p++;
+        }
+        type_str[t_len] = '\0';
+
+        if (!as_parse_type(type_str, &type, &elem)) {
+            fn->defined = 0;
+            as_errorf(env, "unknown type '%s' for parameter '%s'.", type_str,
+                      pname);
+            return -1;
+        }
+        if (params >= AS_MAX_PARAMS) {
+            fn->defined = 0;
+            as_errorf(env, "a function takes at most %d parameters.",
+                      AS_MAX_PARAMS);
+            return -1;
+        }
+
+        strncpy(fn->params[params].name, pname, AS_NAME_MAX - 1);
+        fn->params[params].name[AS_NAME_MAX - 1] = '\0';
+        fn->params[params].type = type;
+        fn->params[params].elem = elem;
+        params++;
+    }
+
+    fn->param_count = params;
+    fn->body_start = line + 1;
+    fn->body_end = done_line - 1;
+
+    return done_line + 1;
 }
 
 static void as_exec_define(struct as_env* env, const char* stmt) {
@@ -372,6 +484,224 @@ static void as_exec_print(struct as_env* env, const char* stmt) {
     }
 }
 
+/* "push array value": add one item to the end of an array, converted to the
+ * array's item type. */
+static void as_exec_push(struct as_env* env, const char* stmt) {
+    const char* p = stmt + 4;
+    char name[AS_NAME_MAX];
+    int n_len = 0;
+    char expr_buf[AS_LINE_MAX];
+    int e_len = 0;
+    struct as_var* var;
+    struct as_value val;
+    struct as_value item;
+
+    while (*p == ' ') p++;
+    while (*p != '\0' && *p != ' ' && *p != '\t') {
+        if (n_len < AS_NAME_MAX - 1) {
+            name[n_len++] = *p;
+        }
+        p++;
+    }
+    name[n_len] = '\0';
+    while (*p == ' ') p++;
+
+    if (name[0] == '\0' || *p == '\0') {
+        as_errorf(env, "push needs an array and a value.");
+        return;
+    }
+
+    var = as_env_lookup(env, name);
+    if (var == 0) {
+        as_errorf(env, "variable '%s' not found.", name);
+        return;
+    }
+    if (var->val.type != AS_TYPE_ARRAY) {
+        as_errorf(env, "'%s' is not an array.", name);
+        return;
+    }
+
+    while (*p != '\0' && e_len < (int)sizeof(expr_buf) - 1) {
+        expr_buf[e_len++] = *p++;
+    }
+    expr_buf[e_len] = '\0';
+    while (e_len > 0 &&
+           (expr_buf[e_len - 1] == ' ' || expr_buf[e_len - 1] == ';')) {
+        expr_buf[--e_len] = '\0';
+    }
+
+    val = as_eval_expression(env, expr_buf);
+    if (env->error) {
+        as_value_free(&val);
+        return;
+    }
+
+    if (var->val.elem_type != AS_TYPE_VOID) {
+        as_value_init(&item, var->val.elem_type, AS_TYPE_VOID);
+        as_value_cast_assign(&item, &val);
+        as_value_free(&val);
+    } else {
+        item = val;  // the array takes the value over
+    }
+
+    if (!as_array_append(&var->val, &item)) {
+        as_errorf(env, "array '%s' is full (%d items).", name, AS_ARRAY_MAX);
+    }
+    as_value_free(&item);
+}
+
+/* "pop array": drop the last item of an array. */
+static void as_exec_pop(struct as_env* env, const char* stmt) {
+    const char* p = stmt + 3;
+    char name[AS_NAME_MAX];
+    int n_len = 0;
+    struct as_var* var;
+
+    while (*p == ' ') p++;
+    while (*p != '\0' && *p != ' ' && *p != '\t' && *p != ';') {
+        if (n_len < AS_NAME_MAX - 1) {
+            name[n_len++] = *p;
+        }
+        p++;
+    }
+    name[n_len] = '\0';
+
+    if (name[0] == '\0') {
+        as_errorf(env, "pop needs an array.");
+        return;
+    }
+
+    var = as_env_lookup(env, name);
+    if (var == 0) {
+        as_errorf(env, "variable '%s' not found.", name);
+        return;
+    }
+    if (var->val.type != AS_TYPE_ARRAY) {
+        as_errorf(env, "'%s' is not an array.", name);
+        return;
+    }
+    if (var->val.u.arr.count == 0) {
+        as_errorf(env, "pop from empty array '%s'.", name);
+        return;
+    }
+
+    as_value_free(&var->val.u.arr.items[var->val.u.arr.count - 1]);
+    var->val.u.arr.count--;
+}
+
+/* Append text to a buffer, refusing to overflow it. */
+static int as_append_text(char* out, int* len, const char* text) {
+    for (int i = 0; text[i] != '\0'; i++) {
+        if (*len >= AS_LINE_MAX - 1) {
+            return 0;
+        }
+        out[(*len)++] = text[i];
+    }
+    out[*len] = '\0';
+    return 1;
+}
+
+/* Rewrite "lhs op rhs" as "lhs = (lhs) op (rhs)". */
+static int as_build_update(struct as_env* env, const char* lhs, char op,
+                           const char* rhs, char* out) {
+    char op_text[2];
+    int len = 0;
+
+    op_text[0] = op;
+    op_text[1] = '\0';
+    out[0] = '\0';
+
+    if (!as_append_text(out, &len, lhs) ||
+        !as_append_text(out, &len, " = (") ||
+        !as_append_text(out, &len, lhs) ||
+        !as_append_text(out, &len, ") ") ||
+        !as_append_text(out, &len, op_text) ||
+        !as_append_text(out, &len, " (") ||
+        !as_append_text(out, &len, rhs) ||
+        !as_append_text(out, &len, ")")) {
+        as_errorf(env, "the statement is too long to rewrite.");
+        return 0;
+    }
+
+    return 1;
+}
+
+/* Is this the left side of an assignment: a name, or name[expression]? */
+static int as_is_lhs(const char* lhs) {
+    int i = 0;
+    int last;
+
+    if (!((lhs[0] >= 'a' && lhs[0] <= 'z') ||
+          (lhs[0] >= 'A' && lhs[0] <= 'Z') || lhs[0] == '_')) {
+        return 0;
+    }
+    while ((lhs[i] >= 'a' && lhs[i] <= 'z') ||
+           (lhs[i] >= 'A' && lhs[i] <= 'Z') ||
+           (lhs[i] >= '0' && lhs[i] <= '9') || lhs[i] == '_') {
+        i++;
+    }
+    if (lhs[i] == '\0') {
+        return 1;
+    }
+    if (lhs[i] != '[') {
+        return 0;
+    }
+
+    last = i + 1;
+    while (lhs[last] != '\0' && lhs[last] != ']') {
+        last++;
+    }
+
+    return lhs[last] == ']' && lhs[last + 1] == '\0';
+}
+
+/* Find the "=" of a statement outside quotes, skipping the comparisons, and
+ * say whether it is really "+=" and friends. */
+static const char* as_find_assign(const char* s, char* compound) {
+    int in_quote = 0;
+    int escaped = 0;
+
+    *compound = 0;
+
+    for (int i = 0; s[i] != '\0'; i++) {
+        char c = s[i];
+        char prev;
+
+        if (escaped) {
+            escaped = 0;
+            continue;
+        }
+        if (in_quote && c == '\\') {
+            escaped = 1;
+            continue;
+        }
+        if (c == '"') {
+            in_quote = !in_quote;
+            continue;
+        }
+        if (in_quote || c != '=') {
+            continue;
+        }
+        if (s[i + 1] == '=') {
+            i++;
+            continue;
+        }
+
+        prev = i > 0 ? s[i - 1] : '\0';
+        if (prev == '!' || prev == '<' || prev == '>') {
+            continue;
+        }
+        if (prev == '+' || prev == '-' || prev == '*' || prev == '/' ||
+            prev == '%') {
+            *compound = prev;
+            return s + i - 1;
+        }
+        return s + i;
+    }
+
+    return 0;
+}
+
 static void as_exec_assignment(struct as_env* env, const char* stmt) {
     const char* eq = strchr(stmt, '=');
     if (eq == 0) return;
@@ -485,7 +815,8 @@ static int as_exec_block_inner(struct as_env* env, struct as_line* lines,
             env->exit_flag = 1;
             return 0;
         }
-        if (env->exit_flag || env->break_flag || env->continue_flag) {
+        if (env->exit_flag || env->break_flag || env->continue_flag ||
+            env->return_flag) {
             return 0;
         }
 
@@ -530,9 +861,58 @@ static int as_exec_block_inner(struct as_env* env, struct as_line* lines,
             env->continue_flag = 1;
             return 0;
         }
-        if (strcmp(stmt, "exit") == 0 || strcmp(stmt, "exit;") == 0 ||
-            strcmp(stmt, "return") == 0 || strcmp(stmt, "return;") == 0) {
+        if (strcmp(stmt, "exit") == 0 || strcmp(stmt, "exit;") == 0) {
             env->exit_flag = 1;
+            return 0;
+        }
+
+        // "return value" hands a value back to the function that called this
+        // one; at the top level "return" still ends the script.
+        if (strncmp(stmt, "return", 6) == 0 &&
+            (stmt[6] == '\0' || stmt[6] == ' ' || stmt[6] == ';')) {
+            const char* rp = stmt + 6;
+
+            while (*rp == ' ' || *rp == ';') {
+                rp++;
+            }
+
+            if (env->func_depth == 0) {
+                if (*rp != '\0') {
+                    as_errorf(env,
+                              "'return' with a value can only be used "
+                              "inside a function.");
+                    i++;
+                    continue;
+                }
+                env->exit_flag = 1;
+                return 0;
+            }
+
+            as_value_free(&env->return_value);
+            env->return_value.is_null = 1;
+
+            if (*rp != '\0') {
+                char expr_buf[AS_LINE_MAX];
+                int e_len = 0;
+
+                while (*rp != '\0' && e_len < (int)sizeof(expr_buf) - 1) {
+                    expr_buf[e_len++] = *rp++;
+                }
+                expr_buf[e_len] = '\0';
+                while (e_len > 0 &&
+                       (expr_buf[e_len - 1] == ' ' ||
+                        expr_buf[e_len - 1] == ';')) {
+                    expr_buf[--e_len] = '\0';
+                }
+                if (e_len > 0) {
+                    env->return_value = as_eval_expression(env, expr_buf);
+                    if (env->error) {
+                        return -1;
+                    }
+                }
+            }
+
+            env->return_flag = 1;
             return 0;
         }
 
@@ -628,6 +1008,32 @@ static int as_exec_block_inner(struct as_env* env, struct as_line* lines,
              stmt[9] == '\0')) {
             as_exec_keepalive(env, stmt);
             i++;
+            continue;
+        }
+
+        // push / pop change an array in place, which a function cannot do:
+        // a function always receives a copy of its arguments.
+        if (strncmp(stmt, "push ", 5) == 0) {
+            as_exec_push(env, stmt);
+            i++;
+            continue;
+        }
+
+        if (strncmp(stmt, "pop ", 4) == 0) {
+            as_exec_pop(env, stmt);
+            i++;
+            continue;
+        }
+
+        // function <name> <parameters> do ... endfunc: record it and carry on
+        // after its body, the way a listener does.
+        if (strncmp(stmt, "function ", 9) == 0) {
+            int next = as_exec_function_def(env, lines, end + 1, i);
+
+            if (next < 0) {
+                return -1;
+            }
+            i = next;
             continue;
         }
 
@@ -744,7 +1150,7 @@ static int as_exec_block_inner(struct as_env* env, struct as_line* lines,
                     as_exec_block(env, lines, i + 1, done_line - 1);
 
                     if (env->error) break;
-                    if (env->exit_flag) break;
+                    if (env->exit_flag || env->return_flag) break;
                     if (env->break_flag) {
                         env->break_flag = 0;
                         break;
@@ -843,7 +1249,7 @@ static int as_exec_block_inner(struct as_env* env, struct as_line* lines,
                     as_exec_block(env, lines, i + 1, done_line - 1);
 
                     if (env->error) break;
-                    if (env->exit_flag) break;
+                    if (env->exit_flag || env->return_flag) break;
                     if (env->break_flag) {
                         env->break_flag = 0;
                         break;
@@ -902,12 +1308,65 @@ static int as_exec_block_inner(struct as_env* env, struct as_line* lines,
                 as_exec_block(env, lines, i + 1, done_line - 1);
 
                 if (env->error) break;
-                if (env->exit_flag) break;
+                if (env->exit_flag || env->return_flag) break;
                 if (env->break_flag) {
                     env->break_flag = 0;
                     break;
                 }
                 env->continue_flag = 0;
+            }
+            env->loop_depth--;
+
+            i = done_line + 1;
+            continue;
+        }
+
+        // repeat ... until <condition>: the body runs once before the test,
+        // so it always runs at least once.
+        if (strcmp(stmt, "repeat") == 0 || strcmp(stmt, "repeat;") == 0 ||
+            strcmp(stmt, "repeat:") == 0) {
+            int done_line = as_find_matching_done(lines, end + 1, i);
+            const char* up;
+
+            if (done_line < 0) {
+                as_errorf(env,
+                          "'repeat' without matching 'until' (or 'done').");
+                return -1;
+            }
+
+            up = lines[done_line].text;
+            if (strncmp(up, "until ", 6) != 0) {
+                as_errorf(env,
+                          "'repeat' needs 'until <condition>' to close it.");
+                return -1;
+            }
+            up += 6;
+            while (*up == ' ') up++;
+            if (*up == '\0') {
+                as_errorf(env, "'until' needs a condition.");
+                return -1;
+            }
+
+            env->loop_depth++;
+            while (1) {
+                struct as_value cond;
+                int stop;
+
+                as_exec_block(env, lines, i + 1, done_line - 1);
+
+                if (env->error) break;
+                if (env->exit_flag || env->return_flag) break;
+                if (env->break_flag) {
+                    env->break_flag = 0;
+                    break;
+                }
+                env->continue_flag = 0;
+
+                cond = as_eval_expression(env, up);
+                stop = as_value_is_truthy(&cond);
+                as_value_free(&cond);
+                if (env->error) break;
+                if (stop) break;
             }
             env->loop_depth--;
 
@@ -992,6 +1451,93 @@ static int as_exec_block_inner(struct as_env* env, struct as_line* lines,
             continue;
         }
 
+        // "x += 1", "x -= 1", "x *= 2", "x /= 2" and "x %= 2" are
+        // shorthand for "x = x <op> 1"; "x++" and "x--" add or take one.
+        {
+            char compound = 0;
+            const char* at = as_find_assign(stmt, &compound);
+            char lhs[AS_LINE_MAX];
+            char rhs[AS_LINE_MAX];
+            char expanded[AS_LINE_MAX];
+
+            if (at != 0 && at != stmt && compound != 0) {
+                int l_len = (int)(at - stmt);
+                int r_len = 0;
+                int r_start;
+
+                while (l_len > 0 &&
+                       (stmt[l_len - 1] == ' ' || stmt[l_len - 1] == '\t')) {
+                    l_len--;
+                }
+                memcpy(lhs, stmt, (size_t)l_len);
+                lhs[l_len] = '\0';
+
+                r_start = (int)(at - stmt) + 2;  // past "+="
+                while (stmt[r_start + r_len] != '\0' &&
+                       r_len < (int)sizeof(rhs) - 1) {
+                    rhs[r_len] = stmt[r_start + r_len];
+                    r_len++;
+                }
+                rhs[r_len] = '\0';
+                while (r_len > 0 &&
+                       (rhs[r_len - 1] == ' ' || rhs[r_len - 1] == ';')) {
+                    rhs[--r_len] = '\0';
+                }
+
+                if (!as_is_lhs(lhs) || rhs[0] == '\0') {
+                    as_errorf(env, "'%c=' needs a variable on its left.",
+                              compound);
+                    i++;
+                    continue;
+                }
+
+                if (as_build_update(env, lhs, compound, rhs, expanded)) {
+                    as_exec_assignment(env, expanded);
+                    i++;
+                    continue;
+                }
+            }
+        }
+
+        {
+            int s_len = (int)strlen(stmt);
+
+            while (s_len > 0 &&
+                   (stmt[s_len - 1] == ' ' || stmt[s_len - 1] == '\t' ||
+                    stmt[s_len - 1] == ';')) {
+                s_len--;
+            }
+
+            if (s_len >= 3 && stmt[s_len - 1] == stmt[s_len - 2] &&
+                (stmt[s_len - 1] == '+' || stmt[s_len - 1] == '-') &&
+                strchr(stmt, '=') == 0) {
+                char lhs[AS_LINE_MAX];
+                char expanded[AS_LINE_MAX];
+                int l_len = s_len - 2;
+
+                while (l_len > 0 &&
+                       (stmt[l_len - 1] == ' ' || stmt[l_len - 1] == '\t')) {
+                    l_len--;
+                }
+                memcpy(lhs, stmt, (size_t)l_len);
+                lhs[l_len] = '\0';
+
+                if (!as_is_lhs(lhs)) {
+                    as_errorf(env, "'%s' needs a variable on its left.",
+                              stmt);
+                    i++;
+                    continue;
+                }
+
+                if (as_build_update(env, lhs, stmt[s_len - 1], "1",
+                                    expanded)) {
+                    as_exec_assignment(env, expanded);
+                    i++;
+                    continue;
+                }
+            }
+        }
+
         // A bare `name = ...` is an assignment; anything else is left to the
         // command dispatcher.
         const char* eq_ptr = strchr(stmt, '=');
@@ -1030,6 +1576,83 @@ int as_exec_block(struct as_env* env, struct as_line* lines, int start,
     env->block_depth++;
     result = as_exec_block_inner(env, lines, start, end);
     env->block_depth--;
+
+    return result;
+}
+
+/* Run a function the script defined: bind the arguments in a fresh variable
+ * frame, run the body and hand back whatever "return value" left behind. */
+struct as_value as_call_user_function(struct as_env* env,
+                                      struct as_func_def* fn,
+                                      struct as_value* args) {
+    struct as_value result;
+    int saved_loop_depth = env->loop_depth;
+    int failed = 0;
+
+    as_value_init(&result, AS_TYPE_INT32, AS_TYPE_VOID);
+    result.is_null = 1;
+
+    if (env->frame_count >= AS_MAX_CALL_DEPTH ||
+        env->func_depth >= AS_MAX_CALL_DEPTH) {
+        as_errorf(env, "functions nest deeper than %d calls.",
+                  AS_MAX_CALL_DEPTH);
+        return result;
+    }
+
+    env->frames[env->frame_count++] = env->vars;
+    env->vars = 0;
+
+    for (int i = 0; i < fn->param_count; i++) {
+        struct as_var* var =
+            as_env_define(env, fn->params[i].name, fn->params[i].type,
+                          fn->params[i].elem);
+
+        if (var == 0) {
+            as_errorf(env, "cannot bind parameter '%s'.", fn->params[i].name);
+            failed = 1;
+            break;
+        }
+        if (fn->params[i].type == AS_TYPE_ARRAY &&
+            args[i].type != AS_TYPE_ARRAY) {
+            as_errorf(env, "parameter '%s' needs an array.",
+                      fn->params[i].name);
+            failed = 1;
+            break;
+        }
+        as_value_cast_assign(&var->val, &args[i]);
+    }
+
+    // "break" inside a function belongs to a loop inside it, never to the
+    // loop the caller happens to be in.
+    env->loop_depth = 0;
+
+    if (!failed) {
+        as_value_free(&env->return_value);
+        as_value_init(&env->return_value, AS_TYPE_INT32, AS_TYPE_VOID);
+        env->return_value.is_null = 1;
+
+        env->func_depth++;
+        env->return_flag = 0;
+        as_exec_block(env, env->lines, fn->body_start, fn->body_end);
+        env->func_depth--;
+
+        result = env->return_value;
+        as_value_init(&env->return_value, AS_TYPE_INT32, AS_TYPE_VOID);
+        env->return_value.is_null = 1;
+    }
+
+    env->return_flag = 0;
+    env->loop_depth = saved_loop_depth;
+
+    // The call's own variables go away with it; the caller's come back.
+    as_env_cleanup(env);
+    env->vars = env->frames[--env->frame_count];
+
+    if (failed) {
+        as_value_free(&result);
+        as_value_init(&result, AS_TYPE_INT32, AS_TYPE_VOID);
+        result.is_null = 1;
+    }
 
     return result;
 }

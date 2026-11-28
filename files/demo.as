@@ -80,6 +80,39 @@ print "find OS:", find word "OS" endl
 print "tostring 123:", tostring 123 endl
 print "toint 42:", toint "42" endl
 
+# Functions: define them before use, then call by name without parentheses
+function add a: int32 b: int32 do
+  return a + b
+endfunc
+
+function describe n: int32 do
+  define kind: string = "even"
+  if n % 2 != 0 do
+    kind = "odd"
+  endif
+  return tostring n + " is " + kind
+endfunc
+
+print "add 2 3:", add 2 3 endl
+print describe 7 endl
+print describe 10 endl
+
+# Repeat ... until tests after the body, so the body runs at least once
+define tries: int32 = 0
+repeat
+  tries += 1
+until tries >= 3
+print "tries:", tries endl
+
+# Push and pop grow and shrink an array
+push w 40
+push w 50
+pop w
+print "Array w after push and pop:", w endl
+
+print "sqrt 81:", sqrt 81 endl
+print "substr AdaOS 0 3:", substr "AdaOS" 0 3 endl
+
 # Variables deletion
 delete a
 delete b

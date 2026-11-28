@@ -24,9 +24,48 @@ struct as_var {
     struct as_var* next;  // next variable in the environment
 };
 
+/* Limits for script-defined functions: how many one script may define, how
+ * many parameters one function may take, and how many calls may be active at
+ * once. The last one also bounds recursion, so a runaway function stops with
+ * an error instead of running the task off its stack. */
+#define AS_MAX_FUNCS 4
+#define AS_MAX_PARAMS 3
+#define AS_MAX_CALL_DEPTH 8
+
+/* One declared parameter of a function. */
+struct as_func_param {
+    char name[AS_NAME_MAX];
+    enum as_type type;
+    enum as_type elem;
+};
+
+/* One script-defined function. Its body is a slice of the script's prepared
+ * lines, kept the way a listener body is, so it costs no memory of its own. */
+struct as_func_def {
+    int defined;
+    char name[AS_NAME_MAX];
+    int param_count;
+    struct as_func_param params[AS_MAX_PARAMS];
+    int body_start;  // first line of the body
+    int body_end;    // last line of the body, before body_start when empty
+};
+
 /* Execution environment and symbol table. */
 struct as_env {
-    struct as_var* vars;  // symbol table, newest first
+    struct as_var* vars;  // current variables, newest first
+
+    /* A function call suspends the caller's variables here and works on a
+     * fresh list, so its parameters and `define`s are local to the call. A
+     * lookup continues into the suspended lists, which is how a function
+     * reads the script's variables. */
+    struct as_var* frames[AS_MAX_CALL_DEPTH];
+    int frame_count;
+
+    struct as_func_def funcs[AS_MAX_FUNCS];  // functions the script defined
+    int func_depth;                          // function calls running now
+    int return_flag;      // set by "return value" inside a function
+    struct as_value return_value;  // what that return hands back
+
     int error;
     int exit_flag;
     int break_flag;
@@ -52,15 +91,25 @@ struct as_env {
     int cancel_flag;   // set by a handler's "cancel" statement
 };
 
-/* Find a variable by name in the environment. */
+/* Find a variable by name: the current call's variables first, then those of
+ * the calls above it, ending with the script's own. */
 struct as_var* as_env_lookup(struct as_env* env, const char* name);
 
-/* Register a variable; an existing one is re-initialised, so a `define`
- * inside a loop or an `if` body does not fail on its second pass. */
+/* Find a function the script defined, or 0 when there is no such name. */
+struct as_func_def* as_env_function(struct as_env* env, const char* name);
+
+/* Claim a slot for a new function, or 0 when the script already defines that
+ * name or as many functions as it may. */
+struct as_func_def* as_env_add_function(struct as_env* env, const char* name);
+
+/* Register a variable in the current call; an existing one there is
+ * re-initialised, so a `define` inside a loop or an `if` body does not fail on
+ * its second pass. A name that only exists further out is shadowed. */
 struct as_var* as_env_define(struct as_env* env, const char* name,
                              enum as_type type, enum as_type elem_type);
 
-/* Unregister a variable from RAM and free its memory. */
+/* Unregister a variable from RAM and free its memory, wherever it lives: the
+ * current call first, then the calls above it. */
 int as_env_delete(struct as_env* env, const char* name);
 
 /* Free all variables remaining in RAM. */
