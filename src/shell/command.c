@@ -4,6 +4,7 @@
 
 #include "adascript.h"
 #include "ata.h"
+#include "calc.h"
 #include "clock.h"
 #include "diskfs.h"
 #include "editor.h"
@@ -54,6 +55,7 @@ enum command_id {
     CMD_DISK,
     CMD_TIME,
     CMD_CAL,
+    CMD_CALC,
     CMD_SETTIME,
     CMD_SETDATE,
     CMD_VER,
@@ -67,11 +69,12 @@ static const char* command_names[] = {
     "print",   "help",  "shutdown", "reboot", "clear", "uptime",
     "sleep",   "mem",   "tasks",    "ls",     "cd",    "pwd",
     "cat",     "write", "mkdir",    "rm",     "mv",    "cp",
-    "find",    "tree",  "disk",     "time",   "cal",   "settime",
-    "setdate", "ver",   "snake",    "tetris", "run"};
+    "find",    "tree",  "disk",     "time",   "cal",   "calc",
+    "settime", "setdate", "ver",    "snake",  "tetris", "run"};
 
 static const char* command_help[] = {
     "cal            - show this month's calendar",
+    "calc           - open the calculator",
     "cat <path>     - print a file",
     "cd <path>      - change the current directory",
     "clear          - clear the screen",
@@ -755,6 +758,9 @@ void command_execute(char* line) {
             break;
         case CMD_TETRIS:
             tetris_run();
+            break;
+        case CMD_CALC:
+            calc_run();
             break;
         case CMD_RUN: {
             if (count != 2) {

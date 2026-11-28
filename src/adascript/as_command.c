@@ -44,7 +44,8 @@ int as_run_command_value(struct as_env* env, const char* command,
 /* Check if a command is disallowed in AdaScript. */
 static int as_is_disallowed_command(const char* cmd) {
     return (strcmp(cmd, "snake") == 0 || strcmp(cmd, "tetris") == 0 ||
-            strcmp(cmd, "write") == 0 || strcmp(cmd, "reboot") == 0 ||
+            strcmp(cmd, "calc") == 0 || strcmp(cmd, "write") == 0 ||
+            strcmp(cmd, "reboot") == 0 ||
             strcmp(cmd, "shutdown") == 0 || strcmp(cmd, "settime") == 0 ||
             strcmp(cmd, "setdate") == 0);
 }

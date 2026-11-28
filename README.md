@@ -400,7 +400,7 @@ Any shell command may be a statement, so a script can call `ls`, `cat`, `mkdir`,
 - `$name` outside quotes is replaced with the variable's value, so `cd $folder` changes to the directory held in `folder`. Text inside quotes is passed as written, which is how a path with spaces in it works.
 - Commands that print a result can be used as a value in an expression: `help`, `uptime`, `mem`, `tasks`, `ls`, `pwd`, `cat`, `find`, `tree`, `disk`, `time`, `cal`, `ver` and `run`. `print "Working in:", pwd endl` prints the current directory.
 - `cd`, `cat`, `ls`, `tree`, `mkdir`, `rm`, `find` and `run` take their argument as an expression when it starts with one of those commands, as in `cd pwd + "/programs"`.
-- `snake`, `tetris`, `write`, `reboot`, `shutdown`, `settime` and `setdate` cannot be run from a script and stop it with an error.
+- `snake`, `tetris`, `calc`, `write`, `reboot`, `shutdown`, `settime` and `setdate` cannot be run from a script and stop it with an error.
 - A bare `find` line runs the shell command that searches files; `find` inside an expression is the built-in function that searches an array or a string.
 
 ### Errors
@@ -460,6 +460,7 @@ AdaOS has been tested with QEMU (`qemu-system-i386`) and VirtualBox 7.2. In Virt
 | Command           | Description                                     |
 |-------------------|-------------------------------------------------|
 | `cal`             | Show this month's calendar                      |
+| `calc`            | Open the calculator                             |
 | `cat <path>`      | Print a file                                    |
 | `cd <path>`       | Change the current directory                    |
 | `clear`           | Clear the screen                                |
